@@ -149,6 +149,13 @@ resource "dokploy_application" "tikkit_api" {
     "GOOGLE_CLIENT_ID=$${{project.GOOGLE_CLIENT_ID}}",
     "GOOGLE_CLIENT_SECRET=$${{project.GOOGLE_CLIENT_SECRET}}",
     "RELEASE_COOKIE=$${{project.RELEASE_COOKIE}}",
+    # Required: the API does not boot without it, and changing it makes stored
+    # invite tokens unreadable.
+    "ENCRYPTION_KEY=$${{project.ENCRYPTION_KEY}}",
+    # Email through Resend; off while the key is unset.
+    "RESEND_API_KEY=$${{project.RESEND_API_KEY}}",
+    "EMAIL_FROM=noreply@${var.tikkit.host}",
+    "INACTIVE_USER_DELETION_DAYS=180",
     "PHX_HOST=${var.tikkit.host}",
     "WEB_URL=https://${var.tikkit.host}",
     "GOOGLE_REDIRECT_URI=https://${var.tikkit.host}/api/auth/user/google/callback",
@@ -246,7 +253,14 @@ resource "dokploy_domain" "tikkit_web" {
 }
 
 resource "dokploy_domain" "tikkit_api" {
-  for_each = toset(["/api", "/socket", "/mcp"])
+  # The /.well-known ones are the OAuth documents agent apps read to sign in to MCP.
+  for_each = toset([
+    "/api",
+    "/socket",
+    "/mcp",
+    "/.well-known/oauth-",
+    "/.well-known/openid-configuration",
+  ])
 
   application_id     = dokploy_application.tikkit_api.id
   host               = var.tikkit.host
