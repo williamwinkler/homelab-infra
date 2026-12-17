@@ -1,49 +1,39 @@
 # Tikkit on Dokploy
 
-Terraform creates the project, production environment, two Docker-image
-Applications, runtime file mounts, and four HTTP routes. It does **not** deploy
-Tikkit. Images are built and pushed from the Tikkit repo, then you click
+Terraform creates the project, production environment, one Docker-image
+Application, runtime file mounts, and its HTTP routes. It does **not** deploy
+TIKKIT. CI in the TIKKIT repo builds and pushes the image, then you click
 **Deploy** in Dokploy for each release; auto-deploy and previews are disabled.
 
 ## Releasing
 
-```sh
-# In the tikkit repo, once: docker login (Docker Hub user williamwinkler)
-scripts/docker-push.sh        # builds linux/amd64, pushes tikkit-api and tikkit-web
-scripts/docker-push.sh api    # or only one image
-```
+Every push to `main` in the TIKKIT repo tests, builds and pushes the image
+`docker.io/williamwinkler/tikkit` (linux/amd64), which holds the API and the web
+app. `scripts/docker-push.sh` there is the manual fallback.
 
-Both images are public: `docker.io/williamwinkler/tikkit-api` and
-`docker.io/williamwinkler/tikkit-web`. Dokploy 0.30 nevertheless requires registry
+The image is public. Dokploy 0.30 nevertheless requires registry
 credentials for Docker-image apps, so Terraform passes the Docker Hub username
 and a token with **Public Repo Read-only** scope (`TF_VAR_tikkit_registry_token`
 in `.env`). That token ends up in the committed state; its scope makes it
 useless beyond what anonymous pulls already allow. Never use a write token here. Each push updates `:latest` and also
 writes the short commit SHA tag. Dokploy runs `docker pull` of `:latest` on every
 **Deploy** and then force-updates the Swarm service, so a Deploy always picks up
-the most recently pushed image. Deploy the API first when a release changes both.
+the most recently pushed image. `https://tikkit.life/version.txt` shows the commit that runs.
 
 ## Architecture
 
 ```text
 Browser HTTPS/WSS → Cloudflare Tunnel → Dokploy Traefik HTTP :80
   Host: tikkit.life
-    /api, /socket, /mcp → Phoenix :4000 → existing PostgreSQL
-    /            → Nginx :80 → static SPA
+    everything → Phoenix :4000 (API and web app) → existing PostgreSQL
 
 API → observability overlay → Alloy :4318 → Tempo / Prometheus
-API + web stdout → Alloy Docker discovery → Loki
-API + web container labels → Alloy cAdvisor → Prometheus
+stdout → Alloy Docker discovery → Loki
+container labels → Alloy cAdvisor → Prometheus
 ```
 
-The web Dockerfile builds with Bun but its runtime is only Nginx. Dokploy's
-ordinary **Application** deployment itself uses Swarm; the web app simply uses
-one replica and stop-first updates. No Node/Bun server or Compose stack is needed.
-The API also uses an Application, with one replica and start-first updates.
-
-The web image is built from the repo root with `apps/web/Dockerfile`; the API
-image from `apps/api` with `apps/api/Dockerfile`. Dokploy builds nothing.
-This deployment adds no build arguments or public frontend environment variables.
+Dokploy's ordinary **Application** deployment itself uses Swarm: one replica and
+start-first updates. Dokploy builds nothing, and no Compose stack is needed.
 
 ## First-time setup
 
@@ -123,18 +113,14 @@ This deployment adds no build arguments or public frontend environment variables
    the origin at **Traefik port 80**, retaining `Host: tikkit.life`. For a
    host-installed tunnel that is typically `http://localhost:80`. The existing
    `network-cloudflared` tunnel runs with host networking and already maps
-   `tikkit.life` to `http://127.0.0.1:80` (Traefik); nothing to change there. Do not route directly to the web container or Dokploy's
+   `tikkit.life` to `http://127.0.0.1:80` (Traefik); nothing to change there. Do not route directly to the container or Dokploy's
    management port 3000. Keep public HTTPS enabled, enable WebSockets, and bypass
    Cloudflare caching for `/api*` and `/socket*`. No Dokploy certificate or HTTPS
    redirect is needed on this HTTP origin.
-7. Check **api → Domains**: `/api`, `/socket` and `/mcp`, port 4000, HTTPS off, **Strip
-   Path off**, and no added internal prefix. **web → Domains** has `/`, port 80,
-   HTTPS off. The more specific API routes bypass the web image's local-Compose
-   proxy to `api:4000`; that local hostname is not used in production.
-8. Update the existing monitoring stack from this repo using its manual Deploy
-   button so Alloy picks up the generic task-label fallback for Nginx logs.
-   Existing API JSON logs/OTLP and cAdvisor already work with the prior collector.
-9. Click **Deploy** on **api**, wait for healthy, then **Deploy** on **web**.
+7. Check **api → Domains**: `/`, `/api`, `/socket`, `/mcp` and the two
+   `/.well-known` paths, port 4000, HTTPS off, **Strip Path off**, and no added
+   internal prefix.
+8. Click **Deploy** on **api** and wait for healthy.
    Verify the checks below before treating the deployment as ready.
 
 ## Swarm settings and provider support
@@ -165,6 +151,11 @@ directory are Terraform-managed Dokploy file mounts at `/app/dokploy/`.
 The command override is `/bin/sh /app/dokploy/start.sh`.
 After changing settings, click **Deploy/Redeploy** to apply them to containers.
 Do not use **Stop** followed by **Start** for an ordinary API update.
+
+**Check deletions in Dokploy.** Removing an application and its domain here once
+reported "Destruction complete" and dropped both from the state, while Dokploy kept
+them running and routed. After removing anything, confirm in Dokploy that it is
+gone, and delete it there if not.
 
 ## Clustering and rollout behavior
 
@@ -201,8 +192,8 @@ Swarm rollback does not undo migrations. Releases reuse `:latest`,
 so rolling back a previous service specification may select the new image again.
 For this reason failed updates **pause**, rather than promise automatic image
 rollback. For recovery, re-point `:latest` at a known-good SHA tag
-(`docker buildx imagetools create -t williamwinkler/tikkit-api:latest
-williamwinkler/tikkit-api:<sha>`) and click Deploy. Do not stop a still-healthy old task while diagnosing a
+(`docker buildx imagetools create -t williamwinkler/tikkit:latest
+williamwinkler/tikkit:<sha>`) and click Deploy. Do not stop a still-healthy old task while diagnosing a
 replacement startup failure. Deploying SHA tags instead of `:latest` would make Swarm rollback meaningful.
 Every recovery also needs a schema compatible with the old application version.
 
@@ -215,11 +206,8 @@ request/database/Ash spans and BEAM/application metrics. JSON logs go to stdout;
 Alloy collects them through Docker and correlates trace IDs with Tempo.
 There is no second OTLP log exporter to duplicate those logs.
 
-The web image's Nginx access/error logs go to stdout/stderr. Task labels identify
-it as `tikkit-web` in Loki and cAdvisor; no overlay connection to Alloy is needed
-for Docker collection. It has no server-side JS spans or browser/RUM tracing.
-The existing **TIKKIT** dashboards describe the API; inspect web logs/container
-metrics in Explore. Do not expect frontend page-load or JavaScript-error panels.
+The web app has no browser/RUM tracing: do not expect frontend page-load or
+JavaScript-error panels.
 
 After deployment:
 
@@ -258,11 +246,10 @@ After deployment:
 
    ```logql
    {service_name="tikkit-api", deployment_environment="production"}
-   {service_name="tikkit-web", deployment_environment="production"}
    ```
 
    For container metrics, use
-   `container_memory_working_set_bytes{service_name=~"tikkit-(api|web)",deployment_environment="production"}`.
+   `container_memory_working_set_bytes{service_name="tikkit-api",deployment_environment="production"}`.
    Follow an API log's trace link to Tempo. Missing traffic produces empty
    request panels; it is not evidence that telemetry delivery works.
 

@@ -9,15 +9,6 @@ locals {
   # through application.update. The app resources repeat them so that refresh
   # compares them with what Dokploy actually stores.
   tikkit_swarm = {
-    web = {
-      networkSwarm   = [{ Target = "dokploy-network" }]
-      placementSwarm = { Constraints = ["node.role == manager"] }
-      labelsSwarm = {
-        "service.name"                = "tikkit-web"
-        "deployment.environment.name" = "production"
-      }
-      updateConfigSwarm = { Parallelism = 1, Order = "stop-first" }
-    }
     api = {
       networkSwarm = [
         for network in local.tikkit_api_networks : merge(
@@ -76,52 +67,11 @@ resource "dokploy_environment" "tikkit" {
   }
 }
 
-resource "dokploy_application" "tikkit_web" {
-  name           = "web"
-  environment_id = dokploy_environment.tikkit.id
-
-  # Public Docker Hub image built by tikkit's scripts/docker-push.sh. Dokploy
-  # pulls the tag on every Deploy, then force-updates the Swarm service.
-  source_type  = "docker"
-  docker_image = var.tikkit.web_image
-  # Dokploy 0.30 requires registry credentials even for public images, and
-  # provider 0.8.0 omits empty strings. A Public-Repo-Read-only token grants
-  # nothing beyond anonymous access, so its copy in committed state is harmless.
-  registry_url = "docker.io"
-  username     = var.tikkit.registry_username
-  password     = var.tikkit_registry_token
-  # Unused for image apps; Dokploy normalizes the provider's "./Dockerfile".
-  dockerfile_path = "Dockerfile"
-
-  create_env_file = false
-
-  replicas                    = 1
-  auto_deploy                 = false
-  preview_deployments_enabled = false
-  deploy_on_create            = false
-
-  # Nginx serving static files; idles at a few MiB.
-  cpu_limit          = 500000000 # 0.5 CPU
-  memory_limit       = 134217728 # 128 MiB
-  memory_reservation = 33554432  # 32 MiB
-
-  network_swarm       = jsonencode(local.tikkit_swarm.web.networkSwarm)
-  placement_swarm     = jsonencode(local.tikkit_swarm.web.placementSwarm)
-  labels_swarm        = jsonencode(local.tikkit_swarm.web.labelsSwarm)
-  update_config_swarm = jsonencode(local.tikkit_swarm.web.updateConfigSwarm)
-
-  # Dokploy generates the routing file from dokploy_domain. Provider 0.8.0
-  # overwrites it with "" on any update when traefik_config is unset.
-  lifecycle {
-    ignore_changes = [traefik_config]
-  }
-}
-
 resource "dokploy_application" "tikkit_api" {
   name           = "api"
   environment_id = dokploy_environment.tikkit.id
 
-  # Public Docker Hub image built by tikkit's scripts/docker-push.sh. Dokploy
+  # Public Docker Hub image with the API and web app, built by TIKKIT's CI. Dokploy
   # pulls the tag on every Deploy, then force-updates the Swarm service.
   source_type  = "docker"
   docker_image = var.tikkit.api_image
@@ -195,7 +145,8 @@ resource "dokploy_application" "tikkit_api" {
   restart_policy_swarm    = jsonencode(local.tikkit_swarm.api.restartPolicySwarm)
   stop_grace_period_swarm = local.tikkit_swarm.api.stopGracePeriodSwarm
 
-  # See tikkit_web: keep Dokploy's generated routing file.
+  # Dokploy generates the routing file from dokploy_domain. Provider 0.8.0
+  # overwrites it with "" on any update when traefik_config is unset.
   lifecycle {
     ignore_changes = [traefik_config]
     precondition {
@@ -209,7 +160,6 @@ resource "dokploy_application" "tikkit_api" {
 # new settings reach running containers on the next Deploy in Dokploy.
 resource "terraform_data" "tikkit_swarm" {
   for_each = {
-    web = dokploy_application.tikkit_web.id
     api = dokploy_application.tikkit_api.id
   }
 
@@ -240,21 +190,12 @@ resource "dokploy_mount" "tikkit_api_runtime" {
 }
 
 # Cloudflare terminates TLS. Its origin must be Dokploy's Traefik on port 80,
-# preserving Host; API path routes take priority over the host-only web route.
-# Do not strip these prefixes: Phoenix expects the complete paths.
-resource "dokploy_domain" "tikkit_web" {
-  application_id     = dokploy_application.tikkit_web.id
-  host               = var.tikkit.host
-  path               = "/"
-  port               = 80
-  https              = false
-  certificate_type   = "none"
-  redeploy_on_update = false
-}
-
+# preserving Host. Phoenix serves the web app too, so "/" covers everything; the
+# path routes predate that. Do not strip prefixes: Phoenix expects complete paths.
 resource "dokploy_domain" "tikkit_api" {
   # The /.well-known ones are the OAuth documents agent apps read to sign in to MCP.
   for_each = toset([
+    "/",
     "/api",
     "/socket",
     "/mcp",
@@ -276,7 +217,6 @@ output "tikkit_deployment" {
   value = {
     url              = "https://${var.tikkit.host}"
     api_service_name = dokploy_application.tikkit_api.app_name
-    web_service_name = dokploy_application.tikkit_web.app_name
     api_networks     = local.tikkit_api_networks
   }
 }

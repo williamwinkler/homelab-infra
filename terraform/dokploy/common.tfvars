@@ -11,8 +11,7 @@ monitoring = {
 }
 
 tikkit = {
-  api_image         = "docker.io/williamwinkler/tikkit-api:latest"
-  web_image         = "docker.io/williamwinkler/tikkit-web:latest"
+  api_image         = "docker.io/williamwinkler/tikkit:latest"
   registry_username = "williamwinkler"
   host              = "tikkit.life"
   database_networks = []
