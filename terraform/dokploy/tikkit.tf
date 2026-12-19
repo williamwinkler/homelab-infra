@@ -112,7 +112,7 @@ resource "dokploy_environment" "tikkit" {
   }
 }
 
-# Deployed from TIKKIT's dev branch to dev.tikkit.life. Its secrets are the dev
+# Deployed to dev.tikkit.life by running TIKKIT's CI workflow by hand on any branch. Its secrets are the dev
 # environment's own variables in Dokploy; see tikkit/README.md.
 resource "dokploy_environment" "tikkit_dev" {
   name        = "dev"

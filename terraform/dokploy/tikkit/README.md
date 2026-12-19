@@ -184,17 +184,22 @@ step 2: a deploy fails while a `${{environment.NAME}}` reference has no value.
 4. In the Cloudflare Tunnel, add the public hostname `dev.tikkit.life` with the
    same origin as `tikkit.life` (`http://127.0.0.1:80`, Traefik), WebSockets
    enabled, and the same cache bypass for `/api*` and `/socket*`.
-5. Push the `:dev` image, click **Deploy** on **dev → api** and check
-   `curl -i https://dev.tikkit.life/api/health` (204) and
-   `https://dev.tikkit.life/version.txt`.
-6. For deploys from CI, copy the webhook address from **dev → api →
-   Deployments** (the webhook URL shown there) into the TIKKIT repo's secret
-   for dev deploys. It is a different address from production's. Like
-   production's it is on Dokploy's own port, which CI reaches over Tailscale.
+5. Copy the webhook address from **dev → api → Deployments** (the webhook URL
+   shown there) into the TIKKIT repo's secret `DEV_DEPLOY_WEBHOOK_URL`, and set
+   its variable `DEV_WEB_URL` to `https://dev.tikkit.life`. It is a different
+   address from production's. Like production's it is on Dokploy's own port,
+   which CI reaches over Tailscale.
+6. Deploy a branch: in the TIKKIT repo run the CI/CD workflow by hand on it
+   (Actions → CI/CD → Run workflow, or `gh workflow run ci-cd.yml --ref
+   <branch>`). It pushes the `:dev` image and deploys it; `main` is a good
+   first one. Then check `curl -i https://dev.tikkit.life/api/health` (204)
+   and `https://dev.tikkit.life/version.txt`.
 
-**Resetting the dev database.** A force-pushed `dev` branch can leave
-migrations in the database that the new image doesn't know, and startup then
-fails. Dev data is disposable: stop **dev → api**, then as a superuser
+Any branch can be deployed this way, and the last one run is what dev shows.
+
+**Resetting the dev database.** A branch deployed earlier can leave
+migrations in the database that the next branch's image doesn't know, and
+startup can then fail. Dev data is disposable: stop **dev → api**, then as a superuser
 
 ```sql
 DROP DATABASE tikkit_dev WITH (FORCE);
