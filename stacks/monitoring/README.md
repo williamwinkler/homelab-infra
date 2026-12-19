@@ -107,7 +107,7 @@ copying live Prometheus, Loki, or Tempo data.
 
 Datasources and dashboards are read-only provisioning bind mounts from this
 repository, outside Grafana's persistent data volume. The existing overview
-lives in **Platform**. The four Tikkit dashboards live in **TIKKIT** (folder UID
+lives in **Platform**. The two TIKKIT dashboards live in **TIKKIT** (folder UID
 `tikkit`). Dokploy deletes and re-clones its `code/` checkout on every deploy, so
 bind mounts into the checkout keep pointing at the deleted files. Grafana therefore
 mounts the stable Dokploy stack directory above the checkout read-only at
@@ -124,30 +124,38 @@ Tikkit's folder. The shared collectors and data sources remain application-agnos
 
 | Dashboard | Question | Scope |
 | --- | --- | --- |
-| **Service health** (`/d/tikkit-api`) | Is there a likely user-impacting problem, and how is Tikkit used? | Environment; authenticated WebSocket connections (total and per instance), browser RPC vs MCP tool calls, MCP per-tool latency and requests/failures by method, source-control webhook deliveries by event/outcome/reason and their latency, overall RPC traffic, internal/unclassified failures, latency, DB/BEAM context, container CPU/memory and pipeline sample age. |
-| **RPC investigation** (`/d/tikkit-rpc`) | Which operation is failing or slow? | Environment/action/operation/outcome; error breakdown, slowest actions, traces and completion logs. DB context stays service-wide. |
-| **Organization activity** (`/d/tikkit-organizations`) | Which organizations are active or affected? | Environment/action/organization; unassigned failures remain in RPC investigation. |
-| **Database & runtime** (`/d/tikkit-runtime`) | Where is the bottleneck? | Environment plus separate BEAM-instance/container selectors; Ecto/BEAM and container CPU, CFS throttling, memory and limits. Service logs are not instance-filtered. |
+| **Overview** (`/d/tikkit-api`) | Is TIKKIT up, failing, slow or short of room, and is anyone using it? | Environment. One screen: the outside probe of tikkit.life, internal RPC failure %, RPC p95, WebSocket connections, memory % of limit; then calls per second, failures by error type, RPC and DB p95, CPU and memory against their limits, and failed background jobs. |
+| **Investigate** (`/d/tikkit-investigate`) | Which action, organization, tool or resource is behind it? | Environment/action/operation/outcome/organization. Open: a table per action (requests, failures, p95), requests, failures and latency over time, completion logs and sampled traces. Collapsed rows: Organizations, MCP, Source-control webhooks, Background jobs, Database and runtime. |
 
-The original `/d/tikkit-api` entry point remains service health. Navigation
-preserves time and compatible selectors; organization/instance filters are not
-silently applied to dashboards that lack them. Sample age is a pipeline signal,
-not an application heartbeat: a collector can re-emit cached data. Missing metrics
-and zero traffic are not healthy latency or availability. The internal/unclassified
-failure proxy (`internal_error|unknown_error|error`) needs investigation and is
-not a formal SLO. Expected validation and rate-limit outcomes remain inspectable.
+Overview keeps the original `/d/tikkit-api` address. It has no filters beyond
+Environment and no text panels: a caveat that matters is in that panel's
+description (the info icon). Per-instance series are only in Investigate's
+Database and runtime row, since the API runs one replica outside a rollout.
+Missing metrics and zero traffic are not healthy latency or availability. The
+internal failure percentage (`internal_error|unknown_error|error`) needs
+investigation and is not a formal SLO; its colours mark any failure and 5% or more.
 
-External API probes, formal SLOs/burn budgets, restart/OOM events and
+The **tikkit.life from outside** number is the existing `blackbox_https` probe of
+`https://tikkit.life`: the web app's front page answering 2xx. It does not call
+the API (`GET /api/health` is not probed) and is production only.
+
+Action, operation and outcome filter Investigate's RPC panels. Organization ID
+filters the completion logs and the Organizations row only, because organization
+IDs are not metric labels. The Background jobs row and Overview's failed-jobs
+panel read the API's `job_completed` log line and stay empty until an API
+version that logs it is deployed.
+
+An API health probe, formal SLOs/burn budgets, restart/OOM events and
 PostgreSQL internals need additional instrumentation/configuration. Realtime and
 browser experience dashboards are deferred until those signals exist; no empty
 placeholder dashboards or fabricated metrics are provisioned.
 
-Tikkit's **Organization activity** dashboard uses one `message.event=rpc_completed`
+Investigate's **Organizations** row uses one `message.event=rpc_completed`
 JSON log per response, with a membership-verified `message.organization_id`.
 It shows active organizations, a clickable top-20 picker, successful mutation
-completions (excluding validation-only calls), failures, p95 latency, logs and
-attributed traces. The Organization ID textbox (`.*` = all) filters only that
-dashboard, except its picker; the reset/Explore links retain time/environment/action.
+completions (excluding validation-only calls), failures, p95 latency and
+attributed traces. The Organization ID textbox (`.*` = all) filters that row,
+except its picker, and the completion logs; the reset link retains the other filters.
 Loki dropdown variables cannot enumerate these unindexed JSON fields. Do **not**
 solve that by indexing organization IDs or adding tenant dimensions to Prometheus.
 Queries use `keep` before log-metric aggregation to discard per-request metadata;
@@ -197,8 +205,8 @@ verify the resulting container labels after deployment. Match the application's
 actual OTel service/environment identity. Do not add application mappings to the
 shared collector. Unlabelled environments appear only with **Environment = All**;
 a selected named environment never silently includes unattributed containers.
-The runtime **Container** selector scopes cAdvisor panels, while **BEAM instance**
-scopes application metrics; their IDs are intentionally not guessed or joined.
+Container panels and BEAM panels are not joined: a container's ID and a BEAM
+instance's ID are different identities, and neither is guessed from the other.
 
 CPU usage is CPU-seconds per second (cores). CPU quota utilization uses only a
 positive configured CFS quota/period, not CPU shares or a guessed host capacity.
@@ -213,7 +221,7 @@ not change them. No historical container metrics are backfilled.
 
 ### Deployment annotations
 
-All four dashboards query native Grafana annotations tagged `tikkit-deployment`.
+Both dashboards query native Grafana annotations tagged `tikkit-deployment`.
 These markers are shared across environments: include environment and version
 (or commit) in the annotation text. They are not generated automatically and are
 not filtered by the dashboard's environment selector. Publish manually through
@@ -368,16 +376,16 @@ services. Grafana provisioning is additionally validated by Grafana at startup.
 After deployment, verify:
 
 1. All six services are healthy and Grafana's three data sources pass health checks.
-2. All four dashboards load in **TIKKIT**; execute every query model through
-   Grafana `/api/ds/query`, including operation/outcome and instance selections.
+2. Both dashboards load in **TIKKIT**; execute every query model through
+   Grafana `/api/ds/query`, including operation/outcome selections.
    Check cross-dashboard links preserve time and compatible multi-select values,
-   and organization picker/reset links stay on `/d/tikkit-organizations`.
+   and organization picker/reset links stay on `/d/tikkit-investigate`.
    Sparse traffic produces gaps/NaN latency, not evidence of a broken pipeline.
    Verify the failure percentage is undefined without traffic/telemetry, and
    zero only with confirmed traffic and no matching failures. Use isolated
    synthetic log/trace fixtures to verify organization counts, validation-call
    exclusion and exact trace correlation without polluting Tikkit's service data.
-   Native `tikkit-deployment` annotations must be visible across the four
+   Native `tikkit-deployment` annotations must be visible on both
    dashboards; remove any annotation created solely for a smoke check.
 3. Generate fresh requests; locate their logs and follow the trace link back.
 4. From a trace, check related logs and generic metrics. Span metrics only start
