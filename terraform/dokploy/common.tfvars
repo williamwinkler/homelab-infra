@@ -14,5 +14,7 @@ tikkit = {
   api_image         = "docker.io/williamwinkler/tikkit:latest"
   registry_username = "williamwinkler"
   host              = "tikkit.life"
+  dev_api_image     = "docker.io/williamwinkler/tikkit:dev"
+  dev_host          = "dev.tikkit.life"
   database_networks = []
 }
