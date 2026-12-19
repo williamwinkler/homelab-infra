@@ -15,6 +15,8 @@ variable "tikkit" {
     api_image         = string
     registry_username = string
     host              = optional(string, "tikkit.life")
+    dev_api_image     = string
+    dev_host          = optional(string, "dev.tikkit.life")
     database_networks = optional(set(string), [])
   })
 }

@@ -1,9 +1,12 @@
 # Tikkit on Dokploy
 
-Terraform creates the project, production environment, one Docker-image
+Terraform creates the project and, for each of the two environments (production
+at tikkit.life and [dev](#dev-environment) at dev.tikkit.life), one Docker-image
 Application, runtime file mounts, and its HTTP routes. It does **not** deploy
-TIKKIT. CI in the TIKKIT repo builds and pushes the image, then you click
-**Deploy** in Dokploy for each release; auto-deploy and previews are disabled.
+TIKKIT. CI in the TIKKIT repo builds and pushes the image, then either calls the
+application's deploy webhook or you click **Deploy** in Dokploy. Dokploy's
+auto-deploy is on because the webhook answers 400 without it; nothing deploys
+unless that webhook is called. Previews are disabled.
 
 ## Releasing
 
@@ -122,6 +125,94 @@ start-first updates. Dokploy builds nothing, and no Compose stack is needed.
    internal prefix.
 8. Click **Deploy** on **api** and wait for healthy.
    Verify the checks below before treating the deployment as ready.
+
+## Dev environment
+
+The `dev` environment in the same Dokploy project runs the image tag `:dev` at
+**dev.tikkit.life**, from the same definition as production
+(`local.tikkit_envs` in `../tikkit.tf`). It has its own database and secrets,
+1 CPU and 768 MiB, a pool of 5 connections, no email and no deleting of inactive
+accounts. Its telemetry carries `deployment.environment.name=dev`.
+
+It shares the `tikkit-cluster` overlay with production but never joins its
+cluster: its alias is `tikkit-api-dev-cluster`, so each side's DNS lookup finds
+only its own tasks, and its `RELEASE_COOKIE` is different, so a connection
+would be refused anyway.
+
+**dev.tikkit.life is public.** Anyone with a Google account can sign in and
+create an organization there, as on production. Keep real data out of it.
+
+Set it up once, in this order. The application must not be deployed before
+step 2: a deploy fails while a `${{environment.NAME}}` reference has no value.
+
+1. Create the database user and database on the existing PostgreSQL instance,
+   as a superuser. Pick a password without characters that need URL encoding
+   (`openssl rand -hex 24`):
+
+   ```sql
+   CREATE ROLE tikkit_dev LOGIN PASSWORD '<password>';
+   CREATE DATABASE tikkit_dev OWNER tikkit_dev;
+   -- Every role may connect to every database by default. Close both.
+   REVOKE CONNECT ON DATABASE tikkit_dev FROM PUBLIC;
+   REVOKE CONNECT ON DATABASE <production database> FROM PUBLIC;
+   ```
+
+   The production database is the last part of the project's `DATABASE_URL`;
+   `\l` lists the databases with their owners. A database's owner can still
+   connect after the `REVOKE`. If the production user is **not** the owner of
+   its database, first run
+   `GRANT CONNECT ON DATABASE <production database> TO <production user>;`, or
+   production loses its database. The same goes for any other role that reads
+   it, such as a metrics exporter. `tikkit_dev` owns its database, which is
+   enough to run the migrations, `citext` included.
+2. After `terraform apply`, open **TIKKIT → dev → Environment Variables** in
+   Dokploy (the environment's own variables, not the project's shared ones and
+   not the application's) and save these five:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DATABASE_URL` | `ecto://tikkit_dev:<password>@HOST:5432/tikkit_dev`, with production's `HOST` |
+   | `SECRET_KEY_BASE` | `openssl rand -hex 64` |
+   | `TOKEN_SIGNING_SECRET` | `openssl rand -hex 64`, a separate one |
+   | `ENCRYPTION_KEY` | `openssl rand -base64 32` (base64 of 32 bytes) |
+   | `RELEASE_COOKIE` | `openssl rand -hex 32`, never production's |
+
+   Generate every value anew; none may be copied from production. The Google
+   client ID and secret are the project's shared ones.
+3. In the Google OAuth client, add the authorized redirect URI
+   `https://dev.tikkit.life/api/auth/user/google/callback`.
+4. In the Cloudflare Tunnel, add the public hostname `dev.tikkit.life` with the
+   same origin as `tikkit.life` (`http://127.0.0.1:80`, Traefik), WebSockets
+   enabled, and the same cache bypass for `/api*` and `/socket*`.
+5. Copy the webhook address from **dev → api → Deployments** (the webhook URL
+   shown there) into the TIKKIT repo's secret `DEV_DEPLOY_WEBHOOK_URL`, and set
+   its variable `DEV_WEB_URL` to `https://dev.tikkit.life`. It is a different
+   address from production's. Like production's it is on Dokploy's own port,
+   which CI reaches over Tailscale.
+6. Deploy a branch: in the TIKKIT repo run the CI/CD workflow by hand on it
+   (Actions → CI/CD → Run workflow, or `gh workflow run ci-cd.yml --ref
+   <branch>`). It pushes the `:dev` image and deploys it; `main` is a good
+   first one. Then check `curl -i https://dev.tikkit.life/api/health` (204)
+   and `https://dev.tikkit.life/version.txt`.
+
+Any branch can be deployed this way, and the last one run is what dev shows.
+
+**Resetting the dev database.** A branch deployed earlier can leave
+migrations in the database that the next branch's image doesn't know, and
+startup can then fail. Dev data is disposable: stop **dev → api**, then as a superuser
+
+```sql
+DROP DATABASE tikkit_dev WITH (FORCE);
+CREATE DATABASE tikkit_dev OWNER tikkit_dev;
+REVOKE CONNECT ON DATABASE tikkit_dev FROM PUBLIC;
+```
+
+and click **Deploy**. The user, its password and the Dokploy variables stay as
+they are. Everyone signs in again to an empty TIKKIT.
+
+Wherever the rest of this document says `tikkit-api-cluster` or
+`production`, dev has `tikkit-api-dev-cluster` and `dev`.
+`terraform output tikkit_deployment` lists both environments.
 
 ## Swarm settings and provider support
 
@@ -286,7 +377,8 @@ update scheduler. The test node name `tikkit@127.0.0.1` must be free locally.
 - [Pinned provider Application schema](https://github.com/AhmedAli6/terraform-provider-dokploy/blob/v0.8.0/docs/resources/application.md)
 - [Pinned provider domain schema](https://github.com/AhmedAli6/terraform-provider-dokploy/blob/v0.8.0/docs/resources/domain.md)
 - [Dokploy advanced/Swarm settings](https://docs.dokploy.com/docs/core/applications/advanced)
-- [Dokploy shared environment references](https://docs.dokploy.com/docs/core/variables)
+- [Dokploy shared and environment-level variable references](https://docs.dokploy.com/docs/core/variables)
+- [Dokploy deploy webhook, refused while auto-deploy is off](https://github.com/Dokploy/dokploy/blob/v0.30.0/apps/dokploy/pages/api/deploy/%5BrefreshToken%5D.ts)
 - [Docker Swarm health and service binding](https://github.com/moby/moby/blob/master/daemon/cluster/executor/container/controller.go)
 - [DNSCluster discovery and node names](https://hexdocs.pm/dns_cluster/DNSCluster.html)
 - [Monitoring runbook](../../../../stacks/monitoring/README.md)
