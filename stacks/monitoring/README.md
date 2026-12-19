@@ -124,7 +124,7 @@ Tikkit's folder. The shared collectors and data sources remain application-agnos
 
 | Dashboard | Question | Scope |
 | --- | --- | --- |
-| **Overview** (`/d/tikkit-api`) | Is TIKKIT up, failing, slow or short of room, and is anyone using it? | Environment. One screen: the outside probe of tikkit.life, internal RPC failure %, RPC p95, WebSocket connections, memory % of limit; then calls per second, failures by error type, RPC and DB p95, CPU and memory against their limits, and failed background jobs. |
+| **Overview** (`/d/tikkit-api`) | Is TIKKIT up, failing, slow or short of room, and is anyone using it? | Environment. One screen: the outside probe of tikkit.life, internal RPC failure %, RPC p95, WebSocket connections, memory % of limit; then requests per second (total and by source), failures by error type, RPC and DB p95, CPU and memory against their limits, and failed background jobs. |
 | **Investigate** (`/d/tikkit-investigate`) | Which action, organization, tool or resource is behind it? | Environment/action/operation/outcome/organization. Open: a table per action (requests, failures, p95), requests, failures and latency over time, completion logs and sampled traces. Collapsed rows: Organizations, MCP, Source-control webhooks, Background jobs, Database and runtime. |
 
 Overview keeps the original `/d/tikkit-api` address. It has no filters beyond
